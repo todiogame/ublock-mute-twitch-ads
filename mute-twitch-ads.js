@@ -36,6 +36,12 @@
   let observedVideo = undefined;
   let observedContainer = undefined;
   let wasAdBreak = false;
+  let miniVideoSetupTimer = undefined;
+  let enlargedMiniVideo = undefined;
+  let enlargedMiniVideoContainer = undefined;
+  let enlargedMiniVideoStyle = null;
+  let enlargedMiniVideoContainerStyle = null;
+  let miniVideoResizeObserver = undefined;
   let savedVolume = {
     volume: 0,
     muted: true,
@@ -52,28 +58,15 @@
         if (isAdBreak) {
           observedVideo.style.opacity = 0;
           copyVolume(observedVideo, savedVolume);
-          const startTime = performance.now();
-          const setupMiniVideo = () => {
-            log('finding mini video');
-            let miniVideo = findMiniVideo(observedVideo);
-            if (!miniVideo || !isPlaying(miniVideo)) {
-              if (wasAdBreak && performance.now() - startTime < 10000) {
-                setTimeout(setupMiniVideo, 200);
-              }
-              return;
-            }
-            log('found mini video');
-            miniVideo.controls = true;
-            copyVolume(savedVolume, miniVideo);
-          };
-          setTimeout(setupMiniVideo, 200);
+          scheduleMiniVideoSetup(performance.now());
           if (!observedVideo.muted) {
             log('muting ad');
             observedVideo.muted = true;
           }
         } else {
+          cancelMiniVideoSetup();
           observedVideo.style.removeProperty('opacity');
-          let miniVideo = findMiniVideo(observedVideo);
+          let miniVideo = enlargedMiniVideo || findMiniVideo(observedVideo);
           log('unmuting ad');
           if (miniVideo) {
             log('muting mini video');
@@ -82,10 +75,160 @@
           } else {
             copyVolume(savedVolume, observedVideo);
           }
+          restoreMiniVideo();
+        }
+      } else if (isAdBreak) {
+        if (enlargedMiniVideo &&
+          (!isInDocument(enlargedMiniVideo) || !isPlaying(enlargedMiniVideo))) {
+          log('mini video replaced');
+          restoreMiniVideo();
+        }
+        if (!enlargedMiniVideo) {
+          scheduleMiniVideoSetup(performance.now());
+        } else {
+          updateMiniVideoGeometry();
         }
       }
     }
   });
+  function scheduleMiniVideoSetup(startTime) {
+    if (miniVideoSetupTimer !== undefined) {
+      return;
+    }
+    miniVideoSetupTimer = setTimeout(() => {
+      miniVideoSetupTimer = undefined;
+      setupMiniVideo(startTime);
+    }, 200);
+  }
+  function cancelMiniVideoSetup() {
+    if (miniVideoSetupTimer !== undefined) {
+      clearTimeout(miniVideoSetupTimer);
+      miniVideoSetupTimer = undefined;
+    }
+  }
+  function setupMiniVideo(startTime) {
+    if (!wasAdBreak || !observedVideo) {
+      return;
+    }
+    log('finding mini video');
+    let miniVideo = findMiniVideo(observedVideo);
+    if (!miniVideo || !isPlaying(miniVideo)) {
+      if (performance.now() - startTime < 10000) {
+        scheduleMiniVideoSetup(startTime);
+      }
+      return;
+    }
+    log('found mini video');
+    miniVideo.controls = true;
+    copyVolume(savedVolume, miniVideo);
+    enlargeMiniVideo(miniVideo);
+  }
+  function enlargeMiniVideo(miniVideo) {
+    if (!miniVideo || !observedVideo || !isInDocument(miniVideo) || !isInDocument(observedVideo)) {
+      return;
+    }
+    let container = getVideoContainer(miniVideo);
+    if (!container || !isInDocument(container)) {
+      return;
+    }
+    if (enlargedMiniVideo === miniVideo && enlargedMiniVideoContainer === container) {
+      updateMiniVideoGeometry();
+      return;
+    }
+    restoreMiniVideo();
+    enlargedMiniVideo = miniVideo;
+    enlargedMiniVideoContainer = container;
+    enlargedMiniVideoStyle = miniVideo.getAttribute('style');
+    enlargedMiniVideoContainerStyle = container.getAttribute('style');
+    setStyles(container, {
+      position: 'fixed',
+      maxWidth: 'none',
+      maxHeight: 'none',
+      margin: '0',
+      transform: 'none',
+      zIndex: '2147483646',
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      overflow: 'hidden',
+      background: 'black',
+    });
+    setStyles(miniVideo, {
+      width: '100%',
+      height: '100%',
+      maxWidth: 'none',
+      maxHeight: 'none',
+      objectFit: 'contain',
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+    });
+    updateMiniVideoGeometry();
+    window.addEventListener('resize', updateMiniVideoGeometry);
+    if (typeof ResizeObserver !== 'undefined') {
+      miniVideoResizeObserver = new ResizeObserver(updateMiniVideoGeometry);
+      miniVideoResizeObserver.observe(observedVideo);
+      if (observedContainer && observedContainer !== observedVideo) {
+        miniVideoResizeObserver.observe(observedContainer);
+      }
+    }
+    log('mini video enlarged');
+  }
+  function updateMiniVideoGeometry() {
+    if (!enlargedMiniVideoContainer || !observedVideo ||
+      !isInDocument(enlargedMiniVideoContainer) || !isInDocument(observedVideo)) {
+      return;
+    }
+    let rect;
+    try {
+      rect = observedVideo.getBoundingClientRect();
+    } catch (error) {
+      return;
+    }
+    setStyles(enlargedMiniVideoContainer, {
+      top: `${rect.top}px`,
+      left: `${rect.left}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    });
+    log('mini video geometry updated', rect);
+  }
+  function restoreMiniVideo() {
+    window.removeEventListener('resize', updateMiniVideoGeometry);
+    if (miniVideoResizeObserver) {
+      miniVideoResizeObserver.disconnect();
+      miniVideoResizeObserver = undefined;
+    }
+    restoreStyle(enlargedMiniVideoContainer, enlargedMiniVideoContainerStyle);
+    restoreStyle(enlargedMiniVideo, enlargedMiniVideoStyle);
+    if (enlargedMiniVideo || enlargedMiniVideoContainer) {
+      log('mini video restored');
+    }
+    enlargedMiniVideo = undefined;
+    enlargedMiniVideoContainer = undefined;
+    enlargedMiniVideoStyle = null;
+    enlargedMiniVideoContainerStyle = null;
+  }
+  function setStyles(element, styles) {
+    for (let property in styles) {
+      let cssProperty = property.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
+      element.style.setProperty(cssProperty, styles[property], 'important');
+    }
+  }
+  function restoreStyle(element, style) {
+    if (!element) {
+      return;
+    }
+    if (style === null) {
+      element.removeAttribute('style');
+    } else {
+      element.setAttribute('style', style);
+    }
+  }
+  function isInDocument(element) {
+    let doc = element && element.ownerDocument;
+    return !!(doc && doc.documentElement && doc.documentElement.contains(element));
+  }
   function findVideo() {
     log('finding video');
     let video = document.body && document.body.querySelector('video[src^="blob:https://www.twitch.tv/"], video[src^="blob:https://m.twitch.tv/"]');
@@ -94,6 +237,10 @@
       return;
     }
     let container = getVideoContainer(video);
+    if (!container || !isInDocument(video) || !isInDocument(container)) {
+      setTimeout(findVideo, 1000);
+      return;
+    }
     log('found', video, container);
     observedVideo = video;
     observedContainer = container;
@@ -117,6 +264,8 @@
   }
   function videoRemoved() {
     log('video removed');
+    cancelMiniVideoSetup();
+    restoreMiniVideo();
     observer.disconnect();
     observedVideo = undefined;
     observedContainer = undefined;
@@ -132,9 +281,18 @@
   }
   function getVideoContainer(video) {
     let container = video;
-    let videoRect = video.getBoundingClientRect();
-    while (rectDiff(videoRect, container.parentElement.getBoundingClientRect()) <= 8) {
-      container = container.parentElement;
+    if (!video || typeof video.getBoundingClientRect !== 'function') {
+      return undefined;
+    }
+    let videoRect;
+    try {
+      videoRect = video.getBoundingClientRect();
+      while (container.parentElement &&
+        rectDiff(videoRect, container.parentElement.getBoundingClientRect()) <= 8) {
+        container = container.parentElement;
+      }
+    } catch (error) {
+      return undefined;
     }
     return container;
   }
@@ -148,6 +306,15 @@
   setInterval(() => {
     if (observedVideo && document.body && !document.body.contains(observedVideo)) {
       videoRemoved();
+    } else if (wasAdBreak) {
+      if (enlargedMiniVideo &&
+        (!isInDocument(enlargedMiniVideo) || !isPlaying(enlargedMiniVideo))) {
+        log('mini video disappeared');
+        restoreMiniVideo();
+      }
+      if (!enlargedMiniVideo) {
+        scheduleMiniVideoSetup(performance.now());
+      }
     }
   }, 500);
 })();
