@@ -152,6 +152,7 @@
       opacity: '1',
       overflow: 'hidden',
       background: 'black',
+      boxSizing: 'border-box',
     });
     setStyles(miniVideo, {
       width: '100%',
@@ -191,6 +192,26 @@
       width: `${rect.width}px`,
       height: `${rect.height}px`,
     });
+    let actualRect;
+    try {
+      actualRect = enlargedMiniVideoContainer.getBoundingClientRect();
+    } catch (error) {
+      return;
+    }
+    let scaleX = rect.width && actualRect.width / rect.width;
+    let scaleY = rect.height && actualRect.height / rect.height;
+    if (Number.isFinite(scaleX) && scaleX > 0 &&
+      Number.isFinite(scaleY) && scaleY > 0 &&
+      (Math.abs(actualRect.left - rect.left) > 0.5 ||
+        Math.abs(actualRect.top - rect.top) > 0.5 ||
+        Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001)) {
+      setStyles(enlargedMiniVideoContainer, {
+        top: `${rect.top + (rect.top - actualRect.top) / scaleY}px`,
+        left: `${rect.left + (rect.left - actualRect.left) / scaleX}px`,
+        width: `${rect.width / scaleX}px`,
+        height: `${rect.height / scaleY}px`,
+      });
+    }
     log('mini video geometry updated', rect);
   }
   function restoreMiniVideo() {
